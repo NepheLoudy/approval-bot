@@ -862,7 +862,7 @@ async function blankPageOf(item, buf, dlCache) {
   item.__blankChecked = true;
   item.__blankValue = ratio !== null && ratio < BLANK_INK_RATIO;
   if (item.__blankValue) {
-    console.warn(`[批次] 空白票面检出（尾号 ${String(item.invoiceNo || '').slice(-6)}，非白占比 ${ratio ? ratio.toFixed(4) : '?'}）——打印件用占位页，票号/金额等已识别字段不受影响`);
+    console.warn(`[批次] 空白票面检出（尾号 ${String(item.invoiceNo || '').slice(-6)}，非白占比 ${ratio ? ratio.toFixed(4) : '?'}）——v108 原件直搬不替换，仅 blankCount 标注（交付卡提醒队员核对；若系渲染丢叠加层误报财务会按原件处置）`);
   }
   return item.__blankValue;
 }
@@ -884,13 +884,13 @@ async function uploadBatchPdf(batchNo, items, opts = {}) {
         index++;
         continue;
       }
-      // 空白票面检测（2026-11-18，863426 实案）：检出用占位页替代（打印装订不留白纸），
-      // 扫码清单二维码不受影响（票号/金额已由 QR/OCR 通道识别）
-      if (await blankPageOf(item, buf, dlCache)) {
-        addPlaceholderPage(out, index, item, 'BLANK PAGE DETECTED - invoice layout file is empty, please re-download from tax portal');
-        index++;
-        continue;
-      }
+      // 空白票面检测（2026-11-18，863426 实案）——v108 口径修正（曼波定「交付=原件搬运，
+      // 识别只管字段」）：检出**不再替换占位页**（识别域判断污染交付域——财务确认原件没
+      // 问题而打印件变白纸的实案=pdfjs 渲染丢叠加层中文，我们没资格断定「原件空」），
+      // 原件照常排版直搬，检测值降级为标注信号（blankCount 进交付卡/详情卡提醒队员核对；
+      // 真空票由打印实纸自然暴露，财务按原件处置）。blankPageOf 仍跑（blankCount 数据源），
+      // 仅 uploadBatchPdf 不再消费其结果做替换。
+      await blankPageOf(item, buf, dlCache).catch(() => {});
       index = await addInvoiceToPdf(out, buf, index, item);
     }
   }
@@ -1376,11 +1376,10 @@ async function uploadBatchDocx(batchNo, items, opts = {}) {
         children.push(new Paragraph({ children: [new TextRun({ text: '⚠️ 票面原件下载失败，请财务手工补', color: 'FF0000' })] }));
         continue;
       }
-      // 空白票面检测（与 PDF 版同 memo：检出后 Word 版同样不嵌白纸，红字提示）
-      if (await blankPageOf(item, buf, dlCache)) {
-        children.push(new Paragraph({ children: [new TextRun({ text: '⚠️ 该票版式文件为空白（数据层缺失）——请队员从电子税务局重新下载有效票面补印；扫码录入不受影响', color: 'FF0000' })] }));
-        continue;
-      }
+      // 空白票面检测（与 PDF 版同 memo）——v108 口径同 PDF 版（曼波定「交付=原件搬运」）：
+      // 检出**不再跳过嵌图**（识别域判断不污染交付域），原件照常嵌入，检测值只作 blankCount
+      // 标注信号（交付卡提醒队员核对）
+      await blankPageOf(item, buf, dlCache).catch(() => {});
       if (buf.length > 4 && buf.slice(0, 4).toString('latin1') === '%PDF') {
         // 2026-10-19（1018 实案）：PDF 票面渲染为图嵌入——此前只写「版面见打印件 PDF 版」，
         // 而 PDF 版生成失败时整份打印件就没内容。渲染失败才回落说明行。

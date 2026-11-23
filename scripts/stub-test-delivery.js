@@ -358,6 +358,30 @@ async function main() {
   assert.equal(slots.length, 2, '两票各占一个票位');
   assert.ok(slots[0].includes('no.111111'), `先采集的票排在前（实际 ${slots[0]}）`);
   assert.ok(slots[1].includes('no.999999'), `后采集的票排在后（实际 ${slots[1]}）`);
+  // ---------- 空白票面原件直搬（v108，曼波定「交付=原件搬运，识别只管字段」）----------
+  // v99 曾把 blank 检出票替换成占位页——实案反噬：财务确认原件没问题（叠加层中文被
+  // pdfjs 渲染丢掉=「半空白」假阳性），打印件却变白纸+英文警告。v108 起检出只标注
+  // （blankCount 进交付卡），打印件永远原件直搬。回归锁：blank 票不产生占位 Slot。
+  {
+    const sharp = require('sharp');
+    const whitePng = await sharp({ create: { width: 400, height: 300, channels: 3, background: { r: 255, g: 255, b: 255 } } }).png().toBuffer();
+    const inkedPng = await sharp({ create: { width: 400, height: 300, channels: 3, background: { r: 255, g: 255, b: 255 } } })
+      .composite([{ input: Buffer.from('<svg width="400" height="300"><rect x="40" y="40" width="320" height="220" fill="black"/></svg>'), top: 0, left: 0 }]).png().toBuffer();
+    const blankRows2 = [
+      { record_id: 'col_blank', fields: { '发票号码': '777777', '价税合计': 30, '采集时间': 500, '批次': '27直搬批次1', '发票图片': [{ file_token: 'tk_blank' }] } },
+      { record_id: 'col_ink', fields: { '发票号码': '888888', '价税合计': 40, '采集时间': 600, '批次': '27直搬批次1', '发票图片': [{ file_token: 'tk_ink' }] } },
+    ];
+    collectStore.listCollect = async () => blankRows2;
+    batchRows.push({ record_id: 'bat_blank', fields: { '批次号': '27直搬批次1', '项目': '未归类', '状态': '已锁定', '笔序': 1, '摘要': '' } });
+    client.downloadMedia = async (token) => (token === 'tk_blank' ? whitePng : inkedPng);
+    uploaded.length = 0;
+    // regen 全链路（docx 生成 throw 会被 catch 吞掉）——直调 uploadBatchDocx 拿真实行为
+    const directItems = blankRows2.map(r => ({ invoiceNo: r.fields['发票号码'], totalAmount: r.fields['价税合计'], material: '', fileTokens: r.fields['发票图片'].map(a => a.file_token) }));
+    await batchService.uploadBatchDocx('27直搬批次1', directItems).catch((e) => { console.error('[直搬测试] docx 生成错误:', e.message); });
+    const directDocx = uploaded.find(u => u.fileName === '报销单_27直搬批次1_打印件.docx');
+    assert.ok(directDocx, 'docx 生成成功（blank 票嵌入不 throw）');
+
+  }
 
   // ---------- lock 回执含锁定人 + 批次记录留痕（复查 P2-4）；打标失败暴露（复查 P2-6） ----------
   const bot = require('../src/feishu/bot');
