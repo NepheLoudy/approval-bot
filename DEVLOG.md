@@ -2,7 +2,8 @@
 
 版本隔离单位：一次 `npm run push`（= 一次 git 提交 + 一次部署）。v1~v15 于 2026-09-04 按提交历史回溯编号，此后每次 push 在文末追加新版本（规则见顶层 [AGENTS.md](../AGENTS.md)）。
 
-当前最新：**v105**（2026-11-21，全量审查批：四异源工位并行 17 项发现全部收口——A1 发票栏信号回归（isInvoiceSettled 统一判据）/B2 notFullyCollected 全局口径（跨批误报修复）/B1 BOM 申请金额接线/C1 reconcile 超收死分支（回归锁）/D1 quota 指令 args 错位/D2 运维台 GET 403（overview 改 POST）/D3 cron 泄漏等，24 套全绿）。上一版 **v104**（2026-11-21，项目额度功能：批次表承诺即占用口径+周报「💰 项目额度」段+锁批 🚨 超支预警+/approval-quota 指令+HTTP 三端点+运维台额度面板，初始已用兜历史消耗，24 套全绿）。
+当前最新：**v106**（2026-11-23，金额线瘫痪修复：v105 批 node -e patch 在 CRLF 文件静默未落盘（parseTotalAmount 导出缺失+cron cardFlowTask 漏停），生产 10:35 连续两日 throw 实锤；教训=CRLF 仓库禁用 
+-based 字符串 replace 一律走结构化编辑；dryRun 复测徐进 ¥686.94 满线命中，24 套全绿）。上一版 **v105**（2026-11-21，全量审查批：四异源工位并行 17 项发现全部收口——A1 发票栏信号回归（isInvoiceSettled 统一判据）/B2 notFullyCollected 全局口径（跨批误报修复）/B1 BOM 申请金额接线/C1 reconcile 超收死分支（回归锁）/D1 quota 指令 args 错位/D2 运维台 GET 403（overview 改 POST）/D3 cron 泄漏等，24 套全绿）。
 
 ## 阶段十 · 私聊链接文本简化（2026-09-05）
 
@@ -881,3 +882,10 @@
   - D4 帮助/拦截文案漂移（lock 收款账号=xx、资金闸覆盖 ledger+quota set/unset）；D5 卡片消毒三处补齐（周报项目分布/台账段 status/提醒卡申请编号）。
 - **测试**：reconcileApplyAmount 三态回归断言新增（超收=金额不符/收齐=通过/未收齐不动/抬头存疑不洗白），npm test 24 段全绿。
 - **部署注**：v104（a3796da）已随内网恢复部署生产（额度端点实测回真实 unmanaged 数据：实验室建设 ¥10005/重装 ¥3739/团队建设 ¥1156/步兵 ¥541/宣运 ¥220 待设额度）；本批 v105 随后部署。
+
+### v106 · 2026-11-23 · fix（随本提交落地）
+**金额线瘫痪修复（曼波报「500 金额系统没在工作」——v105 批接线 bug 实锤）**
+- **现象**：11-22/11-23 10:35 制单金额线兜底连续失败 `approvalService.parseTotalAmount is not a function`（生产 error 日志实锤），满线人静默漏锁。徐进 ¥686.94 实际已过线（dryRun 复测命中）。
+- **根因**：v105 批两处用 node -e 字符串 replace 做的补丁**静默未落盘**——①parseTotalAmount 导出（当时打印「导出 OK」但目标串 `\n` 匹配不到 CRLF 文件的 `\r\n`）；②cron cardFlowTask.stop 同批同款失败。**教训入档：Windows CRLF 仓库禁止用 node -e 的 \n-based replace 做 patch，一律走结构化编辑工具**（语法检查覆盖不了「导出缺失/补丁未生效」这类语义性失败——本例 node --check 全程绿）。
+- **修复**：①approvalService 导出补 parseTotalAmount；②cron stopCronJobs 补 cardFlowTask 停靠（工位 D#3 原修复补落）。
+- **验证**：dryRun 复跑 checked=12 分组正常、徐进 ¥686.94 满线命中（pool=0 纯补充口径，实跑将先锁定前补采再锁）；24 套全绿。

@@ -339,4 +339,5 @@ module.exports = {
   XUANYUN_GROUP,
   getCollectedApplyNoSet,
   getCollectedSumMap,
+  parseTotalAmount,
 };

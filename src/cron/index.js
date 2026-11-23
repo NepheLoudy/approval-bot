@@ -360,6 +360,7 @@ function stopCronJobs() {
   if (printAskTask) { printAskTask.stop(); printAskTask = null; }
   if (replyPollTask) { replyPollTask.stop(); replyPollTask = null; }
   if (confirmRemindTask) { confirmRemindTask.stop(); confirmRemindTask = null; }
+  if (cardFlowTask) { cardFlowTask.stop(); cardFlowTask = null; } // 全量审查工位 D#3：漏停致重复 start 时旧定时器泄漏、card_flow_sync 每小时双跑（v105 批该补丁曾静默未落盘，v106 补）
 }
 
 /**
