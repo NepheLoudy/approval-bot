@@ -160,6 +160,10 @@ module.exports = {
     // 宣运物资组别警戒线（2026-11-03 曼波定：审批新组别「宣运物资」不按人名 500 线，
     // 全组共用一条独立线——组内任意人交票都往一条线上累；线值待财务定，暂沿用 500 兜底）
     xuanYunAmount: parseFloat(process.env.FORM_ALERT_XUANYUN_AMOUNT) || 500,
+    // 张数线（2026-11-24 曼波定）：单组笔数（票池张数+补充口径条数）≥ 此值也触发锁定——
+    // 小额多票型队员（高阳洋实案 12 条 ¥368.97）金额够不着线但票堆着不制单；
+    // 0 = 禁用张数线（纯金额线口径）
+    countTrigger: parseInt(process.env.FORM_ALERT_COUNT_TRIGGER, 10) || 0,
     cooldownHours: parseInt(process.env.FORM_ALERT_COOLDOWN_HOURS, 10) || 24,
     // 状态文件：部署目标的 SFTP 部署会清空项目目录，生产应配到项目目录之外
     stateFile: process.env.FORM_ALERT_STATE_FILE || '',

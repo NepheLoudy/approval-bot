@@ -129,19 +129,21 @@ async function doCheck({ trigger = 'manual', dryRun = false } = {}) {
         ? XUANYUN_GROUP
         : (String(p.applicant || '').split(',').map(s => s.trim()).filter(Boolean)[0] || '');
       if (!group) continue; // 无发起人的票不自动锁批（无主批次）
-      const cur = byPerson.get(group) || { group, count: 0, amount: 0, warningCount: 0, unCollected: 0, poolCount: 0 };
+      const cur = byPerson.get(group) || { group, count: 0, amount: 0, warningCount: 0, unCollected: 0, poolCount: 0, batchCount: 0 };
       cur.count++;
       cur.amount = Math.round((cur.amount + p.totalAmount) * 100) / 100;
       if (p.verifyStatus !== '通过' || p.amountInvalid) cur.warningCount++;
       cur.poolCount++;
+      cur.batchCount++; // 张数线（2026-11-24）：票池张数计入组笔数
       byPerson.set(group, cur);
     }
     const supplement = await batchService.getUnbatchedInvoicedByPerson();
     for (const [group, agg] of supplement) {
-      const cur = byPerson.get(group) || { group, count: 0, amount: 0, warningCount: 0, unCollected: 0, poolCount: 0 };
+      const cur = byPerson.get(group) || { group, count: 0, amount: 0, warningCount: 0, unCollected: 0, poolCount: 0, batchCount: 0 };
       cur.count += agg.count;
       cur.amount = Math.round((cur.amount + agg.amount) * 100) / 100;
       cur.unCollected += agg.count; // 该组未采集笔数（详情卡提示 + 锁定前补采判定）
+      cur.batchCount += agg.count; // 张数线（2026-11-24）：补充口径条数计入组笔数
       byPerson.set(group, cur);
     }
     // 2026-11-16 修复（郭禹澄 1116 实案）：不再在此处剔除 poolCount=0 的组——
@@ -154,7 +156,14 @@ async function doCheck({ trigger = 'manual', dryRun = false } = {}) {
   };
 
   let all = await computeGroupAmounts();
-  let hits = all.filter(s => s.amount >= thresholdFor(s.group));
+  // 满线判定（2026-11-24 曼波定加张数线）：金额线 OR 张数线——
+  // 金额 = 该组「已开发票且未制单」合计 ≥ 金额线（人名线/宣运独立线）；
+  // 张数 = 该组笔数（票池张数 + 补充口径条数）≥ FORM_ALERT_COUNT_TRIGGER（默认 10，0=禁用）。
+  // 动机实案：高阳洋 12 条补充口径 ¥368.97——小额多票型队员金额永远够不着线，
+  // 票堆着不制单；张数线让「票多」本身成为锁定信号（batchCount 字段即该组笔数）。
+  const countTrigger = config.formAlert.countTrigger;
+  const hitByCount = (s) => countTrigger > 0 && (s.batchCount || 0) >= countTrigger;
+  let hits = all.filter(s => s.amount >= thresholdFor(s.group) || hitByCount(s));
 
   // 「锁定前补采」（2026-10-17 曼波定「一个单子做完」）：待锁人若仍有已交未采集的票
   // （unCollected>0），先定点回溯把票收进采集池再锁——防「判定满额时票未进池 → 批次只锁
@@ -184,7 +193,7 @@ async function doCheck({ trigger = 'manual', dryRun = false } = {}) {
         console.log(`[制单金额线] 锁定前补采（${needCollect.map(s => s.group).join('/')}）：收 ${bf.collected} 张 / 处理 ${bf.scanned} 条候选（枚举 ${bf.totalInstances || 0} 实例）`);
         if (preCollected > 0) {
           all = await computeGroupAmounts();
-          hits = all.filter(s => s.amount >= thresholdFor(s.group));
+          hits = all.filter(s => s.amount >= thresholdFor(s.group) || hitByCount(s));
         }
       } catch (err) {
         console.warn('[制单金额线] 锁定前补采失败（按现票池锁定，未采集票并入后续批次）:', err.message);
@@ -193,7 +202,7 @@ async function doCheck({ trigger = 'manual', dryRun = false } = {}) {
         // 郭禹澄实案：第 1 轮收 37 张后超时，判定却仍按旧快照跳过，锁定晚一轮
         try {
           all = await computeGroupAmounts();
-          hits = all.filter(s => s.amount >= thresholdFor(s.group));
+          hits = all.filter(s => s.amount >= thresholdFor(s.group) || hitByCount(s));
         } catch (reErr) {
           console.warn('[制单金额线] 补采失败后重算失败（沿用旧快照）:', reErr.message);
         }
@@ -265,8 +274,10 @@ async function doCheck({ trigger = 'manual', dryRun = false } = {}) {
         console.error(`[制单金额线] 自动批次 ${r.batchNo} 详情卡发送失败（批次已锁定，可 confirm 继续）:`, err.message);
       }
       state.projects[s.group] = { batchNo: r.batchNo, amount: s.amount, count: s.count, ts: now };
-      result.locked.push({ project: s.group, batchNo: r.batchNo, count: r.count, amount: r.amount });
-      console.log(`[制单金额线] 自动锁定（${trigger}）：${s.group} 满额 ¥${s.amount.toFixed(2)} → 批次 ${r.batchNo}（${r.count} 张，待确认）；冷却内跳过 ${result.skipped} 项`);
+      // 触发原因（v107 张数线）：金额线 vs 张数线，回执/日志如实区分
+      const byCount = !(s.amount >= thresholdFor(s.group));
+      result.locked.push({ project: s.group, batchNo: r.batchNo, count: r.count, amount: r.amount, ...(byCount ? { reason: 'count' } : {}) });
+      console.log(`[制单金额线] 自动锁定（${trigger}）：${s.group} ${byCount ? `张数 ${s.batchCount} ≥ ${countTrigger}（金额 ¥${s.amount.toFixed(2)} 未满线）` : `满额 ¥${s.amount.toFixed(2)}`} → 批次 ${r.batchNo}（${r.count} 张，待确认）；冷却内跳过 ${result.skipped} 项`);
     } catch (err) {
       console.error(`[制单金额线] 自动锁定失败（${s.group}，冷却后自动重试）:`, err.message);
       result.failed.push({ project: s.group, error: err.message });

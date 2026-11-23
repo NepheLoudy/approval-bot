@@ -2,7 +2,8 @@
 
 版本隔离单位：一次 `npm run push`（= 一次 git 提交 + 一次部署）。v1~v15 于 2026-09-04 按提交历史回溯编号，此后每次 push 在文末追加新版本（规则见顶层 [AGENTS.md](../AGENTS.md)）。
 
-当前最新：**v106**（2026-11-23，金额线瘫痪修复：v105 批 node -e patch 在 CRLF 文件静默未落盘（parseTotalAmount 导出缺失+cron cardFlowTask 漏停），生产 10:35 连续两日 throw 实锤；教训=CRLF 仓库禁用 
+当前最新：**v107**（2026-11-23，金额线加张数线：FORM_ALERT_COUNT_TRIGGER=10 单组笔数（票池+补充口径）≥10 也触发锁定（高阳洋 12 条 ¥368.97 实案——小额多票型金额永远够不着线），与金额线 OR 关系共享冷却，回执带触发原因，24 套全绿）。上一版 **v106**（2026-11-23，金额线瘫痪修复：v105 批 node -e patch 在 CRLF 文件静默未落盘（parseTotalAmount 导出缺失+cron cardFlowTask 漏停），生产 10:35 连续两日 throw 实锤；教训=CRLF 仓库禁用 
+-based 字符串 replace 一律走结构化编辑；dryRun 复测徐进 ¥686.94 满线命中，24 套全绿）。
 -based 字符串 replace 一律走结构化编辑；dryRun 复测徐进 ¥686.94 满线命中，24 套全绿）。上一版 **v105**（2026-11-21，全量审查批：四异源工位并行 17 项发现全部收口——A1 发票栏信号回归（isInvoiceSettled 统一判据）/B2 notFullyCollected 全局口径（跨批误报修复）/B1 BOM 申请金额接线/C1 reconcile 超收死分支（回归锁）/D1 quota 指令 args 错位/D2 运维台 GET 403（overview 改 POST）/D3 cron 泄漏等，24 套全绿）。
 
 ## 阶段十 · 私聊链接文本简化（2026-09-05）
@@ -889,3 +890,9 @@
 - **根因**：v105 批两处用 node -e 字符串 replace 做的补丁**静默未落盘**——①parseTotalAmount 导出（当时打印「导出 OK」但目标串 `\n` 匹配不到 CRLF 文件的 `\r\n`）；②cron cardFlowTask.stop 同批同款失败。**教训入档：Windows CRLF 仓库禁止用 node -e 的 \n-based replace 做 patch，一律走结构化编辑工具**（语法检查覆盖不了「导出缺失/补丁未生效」这类语义性失败——本例 node --check 全程绿）。
 - **修复**：①approvalService 导出补 parseTotalAmount；②cron stopCronJobs 补 cardFlowTask 停靠（工位 D#3 原修复补落）。
 - **验证**：dryRun 复跑 checked=12 分组正常、徐进 ¥686.94 满线命中（pool=0 纯补充口径，实跑将先锁定前补采再锁）；24 套全绿。
+
+### v107 · 2026-11-23 · feat（随本提交落地）
+**金额线加张数线（曼波定：单项目发票数量超过 10 个也触发锁定——高阳洋实案驱动）**
+- **动机实案**：高阳洋补充口径 12 条 ¥368.97——小额多票型队员（单条小额、累计不过 500）金额线永远够不着，票堆着不制单；「票多」本身就该是锁定信号。
+- **实现**：`FORM_ALERT_COUNT_TRIGGER`（默认 10，0=禁用）——单组笔数（票池张数+补充口径条数，computeGroupAmounts 新增 batchCount 字段两路累计）≥ 阈值即触发锁定，与金额线 **OR** 关系；三处 hits 判定同步（首算+补采后重算×2）；锁定回执/日志带触发原因（「张数 N ≥ 10（金额未满线）」vs「满额 ¥X」）。冷却/补采/锁定路由全复用金额线现有机制（同人一张线，两线共享冷却不双锁）。
+- **测试**：24 套全绿；dryRun 实测高阳洋命中（¥368.97/12 条/pool=0，锁定前补采将先收入再锁）。
