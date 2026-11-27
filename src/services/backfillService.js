@@ -112,14 +112,20 @@ async function downloadByUrl(url) {
 }
 
 /** 批量拉取审批实例（code + 申请编号 serial_id）：毫秒时间窗 30 天分片、片内翻页。
- *  接口口径见文件头「2026-10-17 枚举链校准」注释。 */
+ *  接口口径见文件头「2026-10-17 枚举链校准」注释。
+ *  v109 提速（曼波定「补采提速」）：200 天窗=7 个分片，实测每请求 2~5s 串行 6~7 分钟——
+ *  分片间互不依赖改 **并发**（8 路批内并发），片内翻页仍串行（page_token 依赖）。
+ *  吴子建 1127 实案：376 实例枚举从 6~7 分钟压到 ~30s。 */
 async function listInstances(approvalCode, sinceMs) {
-  const out = [];
   const CHUNK = 30 * DAY_MS; // 接口硬限制：单次查询跨度不得超过 30 天（1390001）
   const now = Date.now();
-  let start = sinceMs;
-  while (start < now) {
-    const end = Math.min(start + CHUNK, now);
+  const shards = [];
+  for (let start = sinceMs; start < now; start += CHUNK) {
+    shards.push({ start, end: Math.min(start + CHUNK, now) });
+  }
+  // 单分片拉取（片内翻页串行——page_token 依赖）
+  async function pullShard(start, end) {
+    const items = [];
     let pageToken = '';
     do {
       // page_token 必须走 query string（2026-10-17 实测：放 body 被忽略 → 恒返回第 1 页
@@ -138,11 +144,19 @@ async function listInstances(approvalCode, sinceMs) {
       if (res.code !== 0) throw new Error(`批量获取审批实例失败: ${res.msg} (code: ${res.code})`);
       for (const item of res.data?.instance_list || []) {
         const inst = item.instance || {};
-        if (inst.code) out.push({ code: String(inst.code), serialId: String(inst.serial_id || ''), status: inst.status || '' });
+        if (inst.code) items.push({ code: String(inst.code), serialId: String(inst.serial_id || ''), status: inst.status || '' });
       }
       pageToken = res.data?.has_more ? res.data.page_token : '';
     } while (pageToken);
-    start = end;
+    return items;
+  }
+  // 8 路批内并发（实测飞书审批 query 限流容忍良好；失败即抛保持原有调用方语义）
+  const CONC = 8;
+  const out = [];
+  for (let i = 0; i < shards.length; i += CONC) {
+    const batch = shards.slice(i, i + CONC);
+    const results = await Promise.all(batch.map(s => pullShard(s.start, s.end)));
+    for (const items of results) out.push(...items);
   }
   return out;
 }

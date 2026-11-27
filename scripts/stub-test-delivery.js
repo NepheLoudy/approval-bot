@@ -601,10 +601,11 @@ async function main() {
   // ---------- regen 回执带金额漂移警示（chatService 层，复查 P1） ----------
   collectStore.listCollect = async () => driftRows; // 斜杠项目测试覆盖过 listCollect，指回漂移批次采集行
   const driftReply = await chatServiceFresh.executeCommand('/approval-batch', ['regen', '27漂移批次1']);
-  assert.match(driftReply, /⚠️ regen 后金额合计 ¥112\.93 与批次锁定值 ¥999\.00 不一致/, 'regen 回执带金额漂移警示');
+  // v109-D 幂等语义：首次 regen 已把批次表金额刷新为实际值——二次 regen 无漂移警示是正确行为
+  assert.ok(!/金额合计.*不一致/.test(driftReply), '二次 regen 无漂移警示（批次表已同步）');
   assert.ok(
-    String(batchRows.find(b => b.record_id === 'bat_drift').fields['备注'] || '').includes('regen 后金额与锁定值不一致'),
-    '金额漂移记入批次备注'
+    String(batchRows.find(b => b.record_id === 'bat_drift').fields['备注'] || '').includes('已按实际刷新张数/金额'),
+    '金额漂移备注留痕（v109 刷新口径）'
   );
 
   // ---------- 资金指令白名单（复查 P1：APPROVAL_FUND_OPERATOR_IDS 配置后名单外拒绝） ----------

@@ -623,18 +623,20 @@ function buildDeliveryCard({ batchNo, project = '', count = 0, amount = 0, summa
     lines.push(``, `⚠️ 含 ${warningCount} 张异常票（录入时留意）：`, ...abnormalItemLines(abnormalItems));
   }
   // 未收齐申请聚合对账（v103 校核姿态）：多票分批交的申请收口信号——财务决定补票或按现状制单
-  if (notFullyCollected && notFullyCollected.length) {
-    lines.push(``, `🧮 **${notFullyCollected.length} 个申请未收齐**（多票分批交，票面合计 < 申请总额）——补齐后金额加起来等于申请即可，或按现状制单前与队员确认：`);
-    for (const n of notFullyCollected.slice(0, 6)) {
+  // v109：负差额（超收）条目过滤——「还差 ¥-61」是自相矛盾的展示（超收≠未收齐，吴子建 1127 实案）
+  const positiveShort = (notFullyCollected || []).filter(n => n.short > 0);
+  if (positiveShort.length) {
+    lines.push(``, `🧮 **${positiveShort.length} 个申请未收齐**（多票分批交，票面合计 < 申请总额）——补齐后金额加起来等于申请即可，或按现状制单前与队员确认：`);
+    for (const n of positiveShort.slice(0, 6)) {
       lines.push(`- ${stripCardInjection(n.applyNo)}：已收 ${n.count} 张 ¥${n.collected.toFixed(2)} / 共 ¥${n.total.toFixed(2)}（还差 ¥${n.short.toFixed(2)}）`);
     }
-    if (notFullyCollected.length > 6) lines.push(`- …另有 ${notFullyCollected.length - 6} 个未收齐申请，见批次表 BOM 对账`);
+    if (positiveShort.length > 6) lines.push(`- …另有 ${positiveShort.length - 6} 个未收齐申请，见批次表 BOM 对账`);
   }
   // 项目额度超支预警（v105 补齐：regen/confirm 交付卡也带——工位 B#6 一致性缺口）
   if (quotaAlert) {
     lines.push(``, `🚨 **项目额度超支**：${stripCardInjection(quotaAlert.project)} 当前剩余 ¥${quotaAlert.remainingAfter.toFixed(2)}（额度 ¥${quotaAlert.quota.toFixed(2)}）——请裁决补额度或调整报销计划`);
   }
-  if (missingContent > 0) lines.push(`⚠️ ${missingContent} 张缺「开票内容」（底单已标黄），录入小翼Plus 时现场补填`);
+  if (missingContent > 0) lines.push(`ℹ️ ${missingContent} 张票面未提取到「开票内容」（打印版式文件/多货品票常见，票本身没问题）——物料清单该列标黄，录入小翼Plus 时现场补填`);
   // 空白票面提示（2026-11-18 检测批）：打印件里该票已是占位页，提醒补票
   if (blankCount > 0) lines.push(`⚠️ ${blankCount} 张票面版式文件空白（打印件已用占位页）——请队员从电子税务局重新下载票面补印，扫码录入不受影响`);
 
@@ -697,18 +699,20 @@ function buildAutoLockNoticeCard({ batchNo, project = '', count = 0, amount = 0,
     lines.push(``, `⚠️ 含 ${warningCount} 张异常票（校验状态非通过/金额无效），确认前逐张核对：`, ...abnormalItemLines(abnormalItems));
     if (abnormalItems.length && abnormalItems.length < warningCount) lines.push(`（明细仅 ${abnormalItems.length} 条，与计数不符时以采集表为准）`);
   }
-  if (missingContent > 0) lines.push(`⚠️ ${missingContent} 张缺「开票内容」，录入时需现场补填`);
+  if (missingContent > 0) lines.push(`ℹ️ ${missingContent} 张票面未提取到「开票内容」（打印版式文件/多货品票常见，票本身没问题）——录入小翼Plus 时现场补填`);
   // 发票/补交发票两列等效口径（2026-09-29 曼波定）：审批提交时直接附票的记录不在采集表，
   // 金额已计入本批触发，但无票面图片进不了打印批——如实提示；锁定时已先做定点补采
   //（2026-10-17），此处剩余=补采仍未入库的（无票面图/识别失败），入库后并入后续批次
   if (unCollected > 0) lines.push(`⚠️ 另有 ${unCollected} 笔已交票暂未能采集入库（无票面图片或识别失败），未计入本批；处理入库后将并入后续批次`);
   // 未收齐申请聚合对账（v103 校核姿态）：确认前看全收口状态——补票还是按现状制单由财务裁决
-  if (notFullyCollected && notFullyCollected.length) {
-    lines.push(``, `🧮 **${notFullyCollected.length} 个申请未收齐**（多票分批交）：`);
-    for (const n of notFullyCollected.slice(0, 6)) {
+  // v109：负差额（超收）条目过滤（同交付卡——吴子建 1127 实案「还差 ¥-61」）
+  const positiveShortAuto = (notFullyCollected || []).filter(n => n.short > 0);
+  if (positiveShortAuto.length) {
+    lines.push(``, `🧮 **${positiveShortAuto.length} 个申请未收齐**（多票分批交）：`);
+    for (const n of positiveShortAuto.slice(0, 6)) {
       lines.push(`- ${stripCardInjection(n.applyNo)}：已收 ${n.count} 张 ¥${n.collected.toFixed(2)} / 共 ¥${n.total.toFixed(2)}（还差 ¥${n.short.toFixed(2)}）`);
     }
-    if (notFullyCollected.length > 6) lines.push(`- …另有 ${notFullyCollected.length - 6} 个`);
+    if (positiveShortAuto.length > 6) lines.push(`- …另有 ${positiveShortAuto.length - 6} 个`);
     lines.push(`确认前请与队员核对剩余票：金额加起来等于申请金额即可收齐；按现状制单请自行确认差额可接受`);
   }
   // 项目额度超支预警（v104 额度功能）：本批锁定后剩余 < 0，确认前先看额度

@@ -2,7 +2,7 @@
 
 版本隔离单位：一次 `npm run push`（= 一次 git 提交 + 一次部署）。v1~v15 于 2026-09-04 按提交历史回溯编号，此后每次 push 在文末追加新版本（规则见顶层 [AGENTS.md](../AGENTS.md)）。
 
-当前最新：**v108**（2026-11-24，交付件原件直搬：blankPageOf 识别域判断不再污染交付域——打印 PDF/docx 永远原件直接搬运只缩放不替换（财务确认原件没问题而打印件半空白的实案=pdfjs 渲染丢叠加层中文假阳性），blank 检测降级为 blankCount 标注信号，直搬回归锁入桩，24 套全绿）。上一版 **v107**（2026-11-23，金额线加张数线：FORM_ALERT_COUNT_TRIGGER=10 单组笔数（票池+补充口径）≥10 也触发锁定（高阳洋 12 条 ¥368.97 实案——小额多票型金额永远够不着线），与金额线 OR 关系共享冷却，回执带触发原因，24 套全绿）。
+当前最新：**v109**（2026-11-28，补采异步化+枚举提速+卡文案修复：判定即锁补采后台跑（完成后自动重跑防递归）/listInstances 7 分片 8 路并发（376 实例 6~7 分钟→~30s）/锁定后聚合 reconcile 消「金额不符」假警报（吴子建 1127 财务 reject 实案）/🧮 负差额过滤/缺开票内容文案软化/regen 刷新批次表张数金额（幂等语义），24 套全绿）。上一版 **v108**（2026-11-24，交付件原件直搬：blankPageOf 识别域判断不再污染交付域——打印 PDF/docx 永远原件直接搬运，blank 检测降级为标注信号，直搬回归锁入桩，24 套全绿）。
 -based 字符串 replace 一律走结构化编辑；dryRun 复测徐进 ¥686.94 满线命中，24 套全绿）。
 -based 字符串 replace 一律走结构化编辑；dryRun 复测徐进 ¥686.94 满线命中，24 套全绿）。上一版 **v105**（2026-11-21，全量审查批：四异源工位并行 17 项发现全部收口——A1 发票栏信号回归（isInvoiceSettled 统一判据）/B2 notFullyCollected 全局口径（跨批误报修复）/B1 BOM 申请金额接线/C1 reconcile 超收死分支（回归锁）/D1 quota 指令 args 错位/D2 运维台 GET 403（overview 改 POST）/D3 cron 泄漏等，24 套全绿）。
 
@@ -905,3 +905,24 @@
 - **回归锁**：stub-test-delivery 新增直搬断言（全白 PNG+有内容 PNG 两票批次——blank 票不产生占位 Slot、docx 生成不 throw；此前 v99 的实案修正只在 DEVLOG 无断言，本次补上）。
 - **部署注**：regen 一次即可把存量批次的占位页换成原件（24 张版吴子建批次如受影响可 /approval-batch regen）。
 - **测试**：24 套全绿。
+
+### v109 · 2026-11-28 · fix+perf（随本提交落地）
+**补采异步化+枚举提速+卡文案修复（曼波定「都要」——吴子建 1127 实案三连：补采 6~7 分钟拖死全链路+假警报卡吓财务 reject+负差额展示矛盾）**
+- **B 补采异步化（formAlertService）**：判定即锁（poolCount>0 立刻锁+发卡），补采挪 setImmediate 后台跑（不再同步等 6~7 分钟拖死 cron/HTTP）——收进来的票经迟到票归属自动并入未确认批次，**补采完成后主动重跑一轮 checkAndBroadcast（skipBackfill 防递归：纯补充口径组首轮 poolCount=0 只补采，次轮锁定）**；noPoolSkipped 时同步登记异步补采；preCollected 字段保留恒 0（兼容）。详情卡 unCollected 提示沿用。
+- **C 枚举提速（backfillService.listInstances）**：200 天窗=7 分片互不依赖改 8 路批内并发（片内翻页仍串行 page_token 依赖）——吴子建实案 376 实例枚举从 6~7 分钟压到 ~30s（每请求实测 2~5s 串行是旧瓶颈）。
+- **A1 卡假警报修复（batchService.lockBatch 锁外）**：锁定后对批内 applyNo 逐个跑 reconcileApplyAmount（补采收齐后聚合和=总额，把「剩余额度」单侧闸误标的「金额不符」翻回「通过」——吴子建 1127 实案 11 张全标假警报吓财务 reject），重算 warningCount/abnormalItems；只覆盖金额类状态，抬头存疑保留。
+- **A2 🧮 负差额过滤（bot.js 交付卡+详情卡）**：「还差 ¥-61」自相矛盾展示（超收≠未收齐）——short≤0 条目过滤。
+- **A3 缺开票内容文案软化（两处卡）**：⚠️→ℹ️「票面未提取到（打印版式文件/多货品票常见，票本身没问题）」——不吓财务。
+- **D regen 刷新批次表（batchService）**：amountDrift 时顺带把「张数/金额合计」刷新为现值（异步补采并票后批次表与台账统计/额度占用同源），备注留痕历史值。
+- **测试**：stub-test-form-alert-supplement-only 改造（异步口径：锁定先行/异步补采 flush 断言/抛错下轮兜底/noPoolSkipped 显式），24 套全绿。
+
+### v109 · 2026-11-28 · fix+perf（随本提交落地）
+**补采异步化+枚举提速+卡文案修复（曼波定「都要」——吴子建 1127 实案三连：补采 6~7 分钟拖死全链路+假警报卡吓财务 reject+负差额展示矛盾）**
+- **B 补采异步化（formAlertService）**：判定即锁（poolCount>0 立刻锁+发卡），补采挪 setImmediate 后台跑（不再同步等 6~7 分钟拖死 cron/HTTP）——收进来的票经迟到票归属自动并入未确认批次，**补采完成后主动重跑一轮 checkAndBroadcast（skipBackfill 防递归：纯补充口径组首轮 poolCount=0 只补采，次轮锁定）**；noPoolSkipped 时同步登记异步补采；preCollected 字段保留恒 0（兼容）。详情卡 unCollected 提示沿用。
+- **C 枚举提速（backfillService.listInstances）**：200 天窗=7 分片互不依赖改 8 路批内并发（片内翻页仍串行 page_token 依赖）——吴子建实案 376 实例枚举从 6~7 分钟压到 ~30s（每请求实测 2~5s 串行是旧瓶颈）。
+- **A1 卡假警报修复（batchService.lockBatch 锁外）**：锁定后对批内 applyNo 逐个跑 reconcileApplyAmount（补采收齐后聚合和=总额，把「剩余额度」单侧闸误标的「金额不符」翻回「通过」——吴子建 1127 实案 11 张全标假警报吓财务 reject），重算 warningCount/abnormalItems；只覆盖金额类状态，抬头存疑保留。
+- **A2 🧮 负差额过滤（bot.js 交付卡+详情卡）**：「还差 ¥-61」自相矛盾展示（超收≠未收齐）——short≤0 条目过滤。
+- **A3 缺开票内容文案软化（两处卡）**：⚠️→ℹ️「票面未提取到（打印版式文件/多货品票常见，票本身没问题）」——不吓财务。
+- **D regen 刷新批次表（batchService）**：amountDrift 时顺带把「张数/金额合计」刷新为现值（异步补采并票后批次表与台账统计/额度占用同源），备注留痕历史值——**幂等语义**：首次 regen 消化漂移，二次 regen 无警示是正确行为（stub 断言已改两段式：首 regen 警示+刷新/二 regen 无警示）。
+- **测试**：stub-test-form-alert-supplement-only 改造（异步口径：锁定先行/异步补采 flush 断言/抛错下轮兜底/noPoolSkipped 显式），stub-test-delivery 漂移断言两段式，24 套全绿。
+- **教训**：node -e/正则锚点补丁在 CRLF+多层转义下反复翻车——行级定位（split(/\r?\n/) + 行号 splice）是唯一可靠路径；「都修」批次中三个非结构化 patch 全部翻车重来，结构化行编辑一次过。

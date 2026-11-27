@@ -98,7 +98,7 @@ function checkAndBroadcast(options = {}) {
   return p;
 }
 
-async function doCheck({ trigger = 'manual', dryRun = false } = {}) {
+async function doCheck({ trigger = 'manual', dryRun = false, skipBackfill = false } = {}) {
   // 延迟 require：batchService 重依赖（pdf-lib/exceljs/sharp），采集链路不常驻加载
   const batchService = require('./batchService');
   const { XUANYUN_GROUP } = require('./approvalService');
@@ -163,52 +163,20 @@ async function doCheck({ trigger = 'manual', dryRun = false } = {}) {
   // 票堆着不制单；张数线让「票多」本身成为锁定信号（batchCount 字段即该组笔数）。
   const countTrigger = config.formAlert.countTrigger;
   const hitByCount = (s) => countTrigger > 0 && (s.batchCount || 0) >= countTrigger;
-  let hits = all.filter(s => s.amount >= thresholdFor(s.group) || hitByCount(s));
+  const hitPredicate = (s) => s.amount >= thresholdFor(s.group) || hitByCount(s);
+  let hits = all.filter(hitPredicate);
 
-  // 「锁定前补采」（2026-10-17 曼波定「一个单子做完」）：待锁人若仍有已交未采集的票
-  // （unCollected>0），先定点回溯把票收进采集池再锁——防「判定满额时票未进池 → 批次只锁
-  // 到一部分、其余进下批」的拆单（重装 1017 实案）。补采失败/收不全不拦锁：按现票池锁定，
-  // 未入库票由详情卡如实提示。noFormAlert 防 checkAndBroadcast→补采→触发 递归；dryRun 只查不采
-  let preCollected = 0;
-  if (!dryRun) {
-    const now0 = Date.now();
-    const dueNow = hits.filter(s => {
-      const st = state.projects[s.group];
-      return !st || now0 - (st.ts || 0) >= cooldownMs;
-    });
-    const needCollect = dueNow.filter(s => (s.unCollected || 0) > 0);
-    // 补采分流（2026-11-03）：人名组按 onlyPersons 定向；宣运物资组按 onlyProjects 定向
-    // （组别名不是人名，persons 集合匹配不到审批表发起人）
-    const needPersons = needCollect.filter(s => s.group !== XUANYUN_GROUP).map(s => s.group);
-    const needProjects = needCollect.some(s => s.group === XUANYUN_GROUP) ? [XUANYUN_GROUP] : [];
-    if (needPersons.length || needProjects.length) {
-      try {
-        const backfillService = require('./backfillService');
-        const bf = await backfillService.backfillCollect({
-          limit: 100, sinceDays: 200, noFormAlert: true,
-          ...(needPersons.length ? { onlyPersons: needPersons } : {}),
-          ...(needProjects.length ? { onlyProjects: needProjects } : {}),
-        });
-        preCollected = bf.collected || 0;
-        console.log(`[制单金额线] 锁定前补采（${needCollect.map(s => s.group).join('/')}）：收 ${bf.collected} 张 / 处理 ${bf.scanned} 条候选（枚举 ${bf.totalInstances || 0} 实例）`);
-        if (preCollected > 0) {
-          all = await computeGroupAmounts();
-          hits = all.filter(s => s.amount >= thresholdFor(s.group) || hitByCount(s));
-        }
-      } catch (err) {
-        console.warn('[制单金额线] 锁定前补采失败（按现票池锁定，未采集票并入后续批次）:', err.message);
-        // 2026-11-16 修（收敛慢真凶）：补采抛错（超时/单请求失败）前已入库的票必须被看见——
-        // 不重算的话 hits 还是进补采前的旧快照（票池 0 张），已收进票池的票白白再等一轮。
-        // 郭禹澄实案：第 1 轮收 37 张后超时，判定却仍按旧快照跳过，锁定晚一轮
-        try {
-          all = await computeGroupAmounts();
-          hits = all.filter(s => s.amount >= thresholdFor(s.group) || hitByCount(s));
-        } catch (reErr) {
-          console.warn('[制单金额线] 补采失败后重算失败（沿用旧快照）:', reErr.message);
-        }
-      }
-    }
-  }
+  // 「锁定后异步补采」（v109 重构，曼波定「都要」）：
+  // 旧版（2026-10-17「一个单子做完」）在锁定前**同步等**补采——串行枚举 200 天窗实例
+  // 实测 6~7 分钟，cron/HTTP 全链路被拖住且全程无中间日志（吴子建 1127 实案：外部视角
+  // 就是「没触发」）。v109 判定即锁（poolCount>0 的组立刻锁+发卡），补采挪到后台异步跑：
+  //  - 收进来的票经迟到票归属自动并入未确认批次（confirm 时 regen 全量重造交付件）；
+  //  - 补采完成后主动重跑一轮 checkAndBroadcast（skipBackfill 防递归——纯补充口径组
+  //    首轮 poolCount=0 只补采不锁，次轮才锁得起来，郭禹澄/吴子建实案形态）；
+  //  - 详情卡 unCollected 提示沿用（「另有 N 笔未采集入库，处理入库后并入后续批次」）。
+  // dryRun 只查不锁不触发补采。
+  let preCollected = 0; // v109 起恒 0（补采不再同步等待）——字段保留兼容调用方
+  const asyncBackfillGroups = []; // 需要异步补采的组（锁定循环后统一启动）
 
   const now = Date.now();
   const due = hits.filter(s => {
@@ -236,10 +204,12 @@ async function doCheck({ trigger = 'manual', dryRun = false } = {}) {
     }
     // 防失败循环（对抗审查 P3-1 本意移到锁定段，2026-11-16）：补采后仍票池无票的组
     // （票无法回溯/审批无附件/无 APPROVAL_CODE）显式跳过并打 warn——不再像旧版那样
-    // 在 computeGroupAmounts 一刀切剔除导致纯补充口径满线人永远静默（郭禹澄 1116 实案）
+    // 在 computeGroupAmounts 一刀切剔除导致纯补充口径满线人永远静默（郭禹澄 1116 实案）。
+    // v109：跳过时同时登记异步补采（补采完成自动重跑一轮锁定，不再等下轮 cron）
     if (!(s.poolCount > 0)) {
-      console.warn(`[制单金额线] ${s.group} 满线 ¥${s.amount.toFixed(2)}（补充口径 ${s.unCollected} 笔）但票池无票（锁定前补采未收入），跳过锁定（下轮重试）`);
+      console.warn(`[制单金额线] ${s.group} 满线 ¥${s.amount.toFixed(2)}（补充口径 ${s.unCollected} 笔）但票池无票（异步补采收进后自动重锁）`);
       result.noPoolSkipped.push({ group: s.group, amount: s.amount, unCollected: s.unCollected });
+      if ((s.unCollected || 0) > 0) asyncBackfillGroups.push(s);
       continue;
     }
     try {
@@ -282,8 +252,38 @@ async function doCheck({ trigger = 'manual', dryRun = false } = {}) {
       console.error(`[制单金额线] 自动锁定失败（${s.group}，冷却后自动重试）:`, err.message);
       result.failed.push({ project: s.group, error: err.message });
     }
+    // 锁定成功但仍有未采集票（异步补采在别组也照跑）：登记异步补采
+    if ((s.unCollected || 0) > 0) asyncBackfillGroups.push(s);
   }
   if (result.locked.some(l => !l.dryRun)) save();
+
+  // 异步补采启动（v109）：不阻塞本轮返回——收进来的票经迟到票归属并入未确认批次，
+  // 完成后主动重跑一轮（skipBackfill 防递归：纯补充口径组首轮只补采，次轮锁定）
+  if (!dryRun && asyncBackfillGroups.length && !skipBackfill) {
+    const needPersons = asyncBackfillGroups.filter(s => s.group !== XUANYUN_GROUP).map(s => s.group);
+    const needProjects = asyncBackfillGroups.some(s => s.group === XUANYUN_GROUP) ? [XUANYUN_GROUP] : [];
+    setImmediate(() => {
+      const backfillService = require('./backfillService');
+      console.log(`[制单金额线] 异步补采启动（${asyncBackfillGroups.map(s => s.group).join('/')}）：后台回溯，完成后自动重跑一轮锁定`);
+      backfillService.backfillCollect({
+        limit: 100, sinceDays: 200, noFormAlert: true,
+        ...(needPersons.length ? { onlyPersons: needPersons } : {}),
+        ...(needProjects.length ? { onlyProjects: needProjects } : {}),
+      })
+        .then((bf) => {
+          console.log(`[制单金额线] 异步补采完成（${asyncBackfillGroups.map(s => s.group).join('/')}）：收 ${bf.collected} 张 / 处理 ${bf.scanned} 条候选（枚举 ${bf.totalInstances || 0} 实例）——重跑一轮锁定`);
+          return checkAndBroadcast({ trigger: `${trigger}+补采后`, skipBackfill: true });
+        })
+        .then((re) => {
+          if (re && re.locked && re.locked.length) {
+            console.log(`[制单金额线] 补采后重锁：${re.locked.map(l => `${l.project}→${l.batchNo}(${l.count}张)`).join('、')}`);
+          }
+        })
+        .catch((err) => {
+          console.error(`[制单金额线] 异步补采失败（下轮 cron 兜底）:`, err.message);
+        });
+    });
+  }
   return result;
 }
 

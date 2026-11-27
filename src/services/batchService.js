@@ -471,6 +471,27 @@ async function lockBatch(batchNo, project, options = {}) {
     };
   }));
 
+  // 锁定后聚合 reconcile（v109，吴子建 1127 实案：锁定瞬间按「剩余额度」比单票把 11 张
+  // 收齐票全标「金额不符」吓财务 reject——票其实与申请分毫不差。补采收齐后聚合和=总额，
+  // 此处逐申请聚合回写翻「通过」，详情卡不再假警报；只覆盖金额类状态，抬头存疑保留）。
+  try {
+    const bf = require('./backfillService');
+    const seenApply = new Set();
+    for (const i of result.items) {
+      if (!i.applyNo || i.applyAmount === null || seenApply.has(i.applyNo)) continue;
+      seenApply.add(i.applyNo);
+      await bf.reconcileApplyAmount(i.applyNo, i.applyAmount);
+    }
+    // 状态回写后重算票池行的校验状态（abnormalItems/warningCount 依赖 verifyStatus）
+    const fresh = await collectStore.listCollect();
+    const freshMap = new Map(fresh.map(r => [r.record_id, String((r.fields || {})['校验状态'] || '')]));
+    for (const i of result.items) i.verifyStatus = freshMap.get(i.record_id) || i.verifyStatus;
+    result.warningCount = result.items.filter(i => i.verifyStatus !== '通过' || i.amountInvalid).length;
+    result.abnormalItems = collectAbnormalItems(result.items);
+  } catch (err) {
+    console.warn('[批次] 锁定后聚合校验失败（按锁定时状态展示）:', err.message);
+  }
+
   // 未收齐申请聚合对账 + 项目额度预警（v105 重构，全量审查工位 A#3/B#2）：
   // **移出锁外**（额度查询/notFullyCollected 两次全表扫描不占 pool 锁——预警本不阻断锁定，
   // 旧版在锁内做拉长并发 lock 争抢窗口）；**全局口径**（工位 B#2 真口径分裂修复：v103 用
@@ -743,8 +764,12 @@ async function doRegenerateBatchFiles(batchNo) {
   if (amountDrift) {
     try {
       const prevNote = String(bf['备注'] || '');
+      // v109（补采异步化配套）：漂移=异步补采并入迟到票/票被挪动的痕迹——**顺带刷新
+      // 「张数/金额合计」为现值**，批次表与台账统计/额度占用同源不再滞后（备注仍留痕历史值）
       await collectStore.updateBatch(batch.record_id, {
-        '备注': `${prevNote ? `${prevNote}；` : ''}⚠️ regen 后金额与锁定值不一致（记录 ¥${recordedTotal.toFixed(2)} / 实际 ¥${regenTotal.toFixed(2)}），请核对台账`,
+        '张数': items.length,
+        '金额合计': regenTotal,
+        '备注': `${prevNote ? `${prevNote}；` : ''}⚠️ regen 后金额与锁定值不一致（记录 ¥${recordedTotal.toFixed(2)} / 实际 ¥${regenTotal.toFixed(2)}），已按实际刷新张数/金额（v109），请核对台账`,
       });
     } catch (err) {
       console.error('[批次] 金额漂移备注回写失败:', err.message);
