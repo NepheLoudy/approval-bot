@@ -889,14 +889,23 @@ async function dataLayerMissingOf(item, buf) {
     if (buf.slice(0, 4).toString('latin1') !== '%PDF') return false; // 仅 PDF（图片票无此问题）
     const { PDFParse } = require('pdf-parse');
     const parser = new PDFParse({ data: new Uint8Array(buf) });
-    const res = await parser.getText();
-    const text = String(res.text || '');
-    if (text.length >= 600) return false; // 数据层充实（好票 2377）
-    // 空壳版式的价税合计是 ⊗ 占位——文本层无「¥金额」也无大写金额特征
-    const hasAmount = /¥\s*[\d,]+\.\d{2}/.test(text) || /[佰仟万][ v]?[佰仟]*圆/.test(text) || /价税合计[^\n]{0,20}[1-9]/.test(text);
-    item.__dataMissing = !hasAmount;
+    let text = '';
+    try {
+      const res = await parser.getText();
+      text = String(res.text || '');
+    } finally {
+      // pdfjs 实例必须 destroy（批量解析不销毁会状态污染后续 getText——v110 批量诊断
+      // 实案：无 destroy 的循环把好票误判「无明细」，单票复测还原真身）
+      await parser.destroy().catch(() => {});
+    }
+    // 数据层判定（v110 二版）：**货物明细行**是数电票数据层的本质特征（税收分类简称
+    // `*类别*名称`，普票/专票必带）——空壳版式只有模板表头（项目名称/规格型号…）无数据行。
+    // （一版曾用「长度<600 且无价税合计数值」——批量诊断实证 pdfjs 无 destroy 会状态污染
+    //  产生假阳性/假阴性双坑，且「有票号金额但无明细」的半空壳会漏判，明细行才是本质特征）
+    const hasItemList = /\*[^*\n]{1,30}\*/.test(text);
+    item.__dataMissing = !hasItemList;
     if (item.__dataMissing) {
-      console.warn(`[批次] 版式数据层缺失检出（尾号 ${String(item.invoiceNo || '').slice(-6)}，文本层 ${text.length} 字符无价税合计）——打印为空白壳，blankCount 标注（队员需重新下载含数据版式或拍照）`);
+      console.warn(`[批次] 版式数据层缺失检出（尾号 ${String(item.invoiceNo || '').slice(-6)}，文本层 ${text.length} 字符无货物明细行）——打印为空白壳，blankCount 标注（队员需重新下载含数据版式或拍照）`);
     }
     return item.__dataMissing;
   } catch (err) {
