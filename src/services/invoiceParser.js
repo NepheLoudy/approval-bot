@@ -207,6 +207,15 @@ function parseInvoiceText(rawText, opts = {}) {
       warnings.push('发票号由全文唯一 20 位数字锚定（文本流乱序）');
     }
   }
+  // 多票文件防线（v112，曼波问「审批里多发票文件的识别和处理」）：文本层含 ≥2 个互不
+  // 相同的 20 位票号 = 合并多票 PDF——本解析器只识别第一张（票号正则 match 单值），其余
+  // 票不进台账/扫码清单但会随打印件全页嵌入（copyPages 原件直搬）→ 财务按扫码清单录入
+  // 会漏票。当前存量实测零实例（40 个 PDF 全为单票/同票号明细续页），此 warning 作防线：
+  // 回执/运维可见，出现即提示拆分或人工核对。
+  const allDistinct20 = [...new Set(text.match(/(?<!\d)\d{20}(?!\d)/g) || [])];
+  if (allDistinct20.length > 1) {
+    warnings.push(`文件含 ${allDistinct20.length} 个不同发票号（疑似合并多票 PDF），本次仅识别第一张（尾号 ${String(fields.invoiceNo || allDistinct20[0]).slice(-6)}）——请拆分后分别提交或人工核对其余票`);
+  }
 
   const mDate = text.match(RE_ISSUE_DATE);
   if (mDate) {
