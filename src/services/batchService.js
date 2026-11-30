@@ -321,6 +321,13 @@ async function lockBatch(batchNo, project, options = {}) {
     // 按发起人过滤（2026-10-27 曼波定：制单金额线分组维度从项目改人名——个人已开票
     // 未制单满 500 锁一批）。applicant 为多人逗号拼接，任一命中即算
     if (options.person) pool = pool.filter(p => String(p.applicant || '').split(',').map(s => s.trim()).includes(options.person));
+    // 多人合并锁定（v113，2026-12-01 曼波令「陈方硕/李妍/陈奕天放一起做一单」）：
+    // 任一发起人命中即入批——合并小额零散票省批次数（关账冲刺场景）；摘要主项目取
+    // projects[0]（混人批次摘要以首个项目名义，财务按实收核对）
+    if (Array.isArray(options.persons) && options.persons.length) {
+      const wanted = options.persons.map(s => String(s).trim());
+      pool = pool.filter(p => String(p.applicant || '').split(',').map(s => s.trim()).some(n => wanted.includes(n)));
+    }
     if (!pool.length) throw new Error('票池中没有可锁定的发票（已全部归批或项目无票）');
 
     const amount = Math.round(pool.reduce((s, p) => s + p.totalAmount, 0) * 100) / 100;
