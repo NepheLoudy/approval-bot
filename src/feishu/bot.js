@@ -638,7 +638,7 @@ function buildDeliveryCard({ batchNo, project = '', count = 0, amount = 0, summa
   }
   if (missingContent > 0) lines.push(`ℹ️ ${missingContent} 张票面未提取到「开票内容」（打印版式文件/多货品票常见，票本身没问题）——物料清单该列标黄，录入小翼Plus 时现场补填`);
   // 空白票面提示（2026-11-18 检测批）：打印件里该票已是占位页，提醒补票
-  if (blankCount > 0) lines.push(`⚠️ ${blankCount} 张票面版式文件空白（打印件已用占位页）——请队员从电子税务局重新下载票面补印，扫码录入不受影响`);
+  if (blankCount > 0) lines.push(`🚨 ${blankCount} 张票面版式异常（空白/无数据层——**打印出来是空白页，扫码录入不受影响**）：请队员从电子税务局重新下载含明细数据的版式文件（或直接拍照上传）补换，当前打印件里这几张为空白页`);
 
   lines.push(
     ``,

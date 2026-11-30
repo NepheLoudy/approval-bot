@@ -466,7 +466,7 @@ async function lockBatch(batchNo, project, options = {}) {
       // 空白票面计数（2026-11-18 检测批）：memo 过的票才有 __blankValue——锁定 deferDelivery
       // 阶段不渲染，此处全为 undefined 恒 0；confirm/regen 渲染后再触发 lock 侧已不在。
       // 空白计数实际经 doRegenerateBatchFiles 侧统计（同 memo 复用）
-      blankCount: pool.filter(i => i.__blankValue === true).length,
+      blankCount: pool.filter(i => i.__blankValue === true || i.__dataMissing === true).length,
       recordId: batchRecord.record_id, items: pool,
     };
   }));
@@ -806,7 +806,7 @@ async function doRegenerateBatchFiles(batchNo) {
     console.warn('[批次] regen 额度查询失败（预警跳过）:', err.message);
   }
 
-  return { batchNo, count: items.length, project: String(bf['项目'] || ''), summary: String(bf['摘要'] || ''), amount: regenTotal, pdfToken, docxToken, bomToken, mlToken, specialPdfToken, specialDocxToken, ssToken, scanItems, specialCount: specials.length, abnormalItems: collectAbnormalItems(items), notFullyCollected, quotaAlert, amountDrift, blankCount: items.filter(i => i.__blankValue === true).length };
+  return { batchNo, count: items.length, project: String(bf['项目'] || ''), summary: String(bf['摘要'] || ''), amount: regenTotal, pdfToken, docxToken, bomToken, mlToken, specialPdfToken, specialDocxToken, ssToken, scanItems, specialCount: specials.length, abnormalItems: collectAbnormalItems(items), notFullyCollected, quotaAlert, amountDrift, blankCount: items.filter(i => i.__blankValue === true || i.__dataMissing === true).length };
 }
 
 // ---------- 财务三件套②：打印 PDF（录入序，一页两票，A4 竖版） ----------
@@ -875,6 +875,36 @@ async function inkRatioOf(buf) {
   }
 }
 
+/** item 的「版式数据层缺失」判定（v110，宣运-1130 实案：队员批量交来打印空壳 PDF——
+ *  QR 有数据采集通过、票面无明细层，打印必空白；ink 阈值抓不到【模板+税号墨量 5.7%】）。
+ *  口径：PDF 票文本层 <600 字符 且 无价税合计数值特征（¥金额/大写金额）→ 数据层缺失。
+ *  memo 到 item.__dataMissing（与 blankPageOf 同款懒计算）；并轨计入 blankCount 标注。
+ *  对照实测：好票（823306）文本层 2377 字符含明细 15+ 行；空壳（050541）仅 223 字符纯模板标签。 */
+async function dataLayerMissingOf(item, buf) {
+  if (item.__dataMissingChecked) return item.__dataMissing;
+  item.__dataMissingChecked = true;
+  item.__dataMissing = false;
+  try {
+    if (!Buffer.isBuffer(buf) || buf.length < 8) return false;
+    if (buf.slice(0, 4).toString('latin1') !== '%PDF') return false; // 仅 PDF（图片票无此问题）
+    const { PDFParse } = require('pdf-parse');
+    const parser = new PDFParse({ data: new Uint8Array(buf) });
+    const res = await parser.getText();
+    const text = String(res.text || '');
+    if (text.length >= 600) return false; // 数据层充实（好票 2377）
+    // 空壳版式的价税合计是 ⊗ 占位——文本层无「¥金额」也无大写金额特征
+    const hasAmount = /¥\s*[\d,]+\.\d{2}/.test(text) || /[佰仟万][ v]?[佰仟]*圆/.test(text) || /价税合计[^\n]{0,20}[1-9]/.test(text);
+    item.__dataMissing = !hasAmount;
+    if (item.__dataMissing) {
+      console.warn(`[批次] 版式数据层缺失检出（尾号 ${String(item.invoiceNo || '').slice(-6)}，文本层 ${text.length} 字符无价税合计）——打印为空白壳，blankCount 标注（队员需重新下载含数据版式或拍照）`);
+    }
+    return item.__dataMissing;
+  } catch (err) {
+    console.warn(`[批次] 版式数据层检测失败（不阻塞）: ${err.message.slice(0, 60)}`);
+    return false;
+  }
+}
+
 /** item 的空白判定（memo 到 item 上；PDF 多页票只查首页——首页空白即整票无效） */
 async function blankPageOf(item, buf, dlCache) {
   if (item.__blankChecked) return item.__blankValue;
@@ -915,7 +945,11 @@ async function uploadBatchPdf(batchNo, items, opts = {}) {
       // 原件照常排版直搬，检测值降级为标注信号（blankCount 进交付卡/详情卡提醒队员核对；
       // 真空票由打印实纸自然暴露，财务按原件处置）。blankPageOf 仍跑（blankCount 数据源），
       // 仅 uploadBatchPdf 不再消费其结果做替换。
+      // v110 新增「数据层缺失」检测（宣运-1130 实案：10 张 PDF 全是无数据层打印空壳——
+      // QR 有数据采集通过，票面打印必空白，ink 阈值抓不到【模板线框+税号墨量 5.7%】）：
+      // PDF 票文本层 <600 字符且无价税合计数值 → 版式缺数据，并入 blankCount 标注。
       await blankPageOf(item, buf, dlCache).catch(() => {});
+      if (!item.__blankValue) await dataLayerMissingOf(item, buf).catch(() => {});
       index = await addInvoiceToPdf(out, buf, index, item);
     }
   }
@@ -1403,8 +1437,9 @@ async function uploadBatchDocx(batchNo, items, opts = {}) {
       }
       // 空白票面检测（与 PDF 版同 memo）——v108 口径同 PDF 版（曼波定「交付=原件搬运」）：
       // 检出**不再跳过嵌图**（识别域判断不污染交付域），原件照常嵌入，检测值只作 blankCount
-      // 标注信号（交付卡提醒队员核对）
+      // 标注信号（交付卡提醒队员核对）。v110：数据层缺失检测同轨（宣运-1130 实案）。
       await blankPageOf(item, buf, dlCache).catch(() => {});
+      if (!item.__blankValue) await dataLayerMissingOf(item, buf).catch(() => {});
       if (buf.length > 4 && buf.slice(0, 4).toString('latin1') === '%PDF') {
         // 2026-10-19（1018 实案）：PDF 票面渲染为图嵌入——此前只写「版面见打印件 PDF 版」，
         // 而 PDF 版生成失败时整份打印件就没内容。渲染失败才回落说明行。
