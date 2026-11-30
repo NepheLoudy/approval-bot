@@ -9,6 +9,9 @@
  * - 队员交票后不会自行修改审批（曼波 2026-09-25 确认），镜像被覆盖的风险可忽略。
  */
 const config = require('../config');
+// 多图拼票常量（v111，2026-11-30 曼波问「多图组成的发票能完整搬运吗」）
+const CONTINUATION_WINDOW_MS = 10 * 60 * 1000; // 续图时间窗：距上一张成功采集 ≤10 分钟
+const CONTINUATION_MAX_IMAGES = 4;             // 单票附件上限（含首图），防滥用
 const client = require('../feishu/client');
 const bot = require('../feishu/bot');
 const bitableApi = require('../feishu/bitable');
@@ -129,6 +132,52 @@ function matchRecord(invoiceAmount, openRecords) {
 }
 
 /** 打回回执文案 */
+/**
+ * 多图拼票（v111，2026-11-30 曼波问「多图组成的发票能完整搬运吗」）：
+ * 识别失败的疑似发票图 + 该队员 CONTINUATION_WINDOW_MS 内有成功采集 → 作为**续图**追加进
+ * 上一票的「发票图片」附件（先读后 append 防整列覆盖；总数达 CONTINUATION_MAX_IMAGES 拒绝）。
+ * 交付件排版天然多附件多 slot（collectToItem.fileTokens 数组 → uploadBatchPdf/docx 逐附件
+ * 排版）——续图并入后打印件/regen 自动完整搬运，无需交付端改动。
+ * @returns {Promise<{invoiceNo: string, count: number} | null>} null=无可并入的近期采集（保持打回）
+ */
+async function tryAppendContinuationImage(openId, buffer, failedResult) {
+  // 仅疑似发票参与拼票（表情包/无关图走 ignored 不进来；保守再挡一层）
+  if (!failedResult?.looksLikeInvoice) return null;
+  const collects = await collectStore.listCollect();
+  const now = Date.now();
+  // 该队员最近的成功采集（提交人=openId，采集时间倒序取最新一条）
+  const mine = collects
+    .filter(r => String(r.fields['提交人'] || '') === String(openId))
+    .sort((a, b) => (Number(b.fields['采集时间']) || 0) - (Number(a.fields['采集时间']) || 0));
+  const last = mine.find(r => now - (Number(r.fields['采集时间']) || 0) <= CONTINUATION_WINDOW_MS);
+  if (!last) return null; // 10 分钟内没有成功采集 → 保持打回（可能真是要素不全的独立票）
+
+  // 已采集票走 URGE/api 等入口时提交人可能带姓名兜底差异——发信心校验：宽匹配 openId 已够
+  const existing = Array.isArray(last.fields['发票图片']) ? last.fields['发票图片'] : [];
+  if (existing.length >= CONTINUATION_MAX_IMAGES) return null; // 达上限不并入（保持打回提示）
+
+  const ext = msgTypeOfBuffer(buffer);
+  const fileToken = await client.uploadMediaToBitable(buffer, `invoice_cont_${Date.now()}.${ext}`).catch((err) => {
+    console.error(`[发票采集] 续图上传失败（并入对象尾号 ${String(last.fields['发票号码'] || '').slice(-6)}）: ${err.message}`);
+    return null;
+  });
+  if (!fileToken) return null;
+
+  const newImages = [...existing, { file_token: fileToken }];
+  await collectStore.updateCollect(last.record_id, { '发票图片': newImages });
+  console.log(`[发票采集] 多图拼票：${String(openId).slice(-6)} 的续图并入尾号 ${String(last.fields['发票号码'] || '').slice(-6)}（现 ${newImages.length} 张图）`);
+  return { invoiceNo: String(last.fields['发票号码'] || ''), count: newImages.length };
+}
+
+/** 续图扩展名（魔数判断；上传名仅提示用） */
+function msgTypeOfBuffer(buffer) {
+  if (Buffer.isBuffer(buffer) && buffer.length > 4) {
+    if (buffer.slice(0, 4).toString('latin1') === '%PDF') return 'pdf';
+    if (buffer[0] === 0x89 && buffer[1] === 0x50) return 'png';
+  }
+  return 'jpg';
+}
+
 function buildRejectText(result) {
   const missingText = (result.missing || []).map(k => MISSING_LABELS[k] || k).join('、');
   const lines = ['❌ 发票未能收录，这张票先打回给你：'];
@@ -167,8 +216,22 @@ async function collectFromMessage(payload) {
     return { ok: false, action: 'ignored', reason: result.reason };
   }
 
-  // 3b. 打回闸：识别不完整
+  // 3b. 打回闸：识别不完整——v111 多图拼票（2026-11-30 曼波问「多图组成的发票能完整搬运吗」）：
+  // 长发票拍照分段/多页拍多图时，第一段（含 QR/抬头）识别成功落库，**后续段识别不出要素会被
+  // 打回 → 打印件只有半张票 =「发票没给全」**。v111：疑似发票的失败图 + 该队员 CONTINUATION_WINDOW
+  // 分钟内有成功采集 → 不打回，作为**续图**追加进上一票的「发票图片」附件（先读后 append；
+  // 上限 4 张防滥用），交付件排版天然多附件多 slot 完整搬运；无近期采集保持打回原样。
   if (!result.ok) {
+    const appended = await tryAppendContinuationImage(openId, buffer, result);
+    if (appended) {
+      const text = [
+        '🧩 已把这张图作为续图并入你刚提交的发票（尾号 ' + String(appended.invoiceNo).slice(-6) + '，现共 ' + appended.count + ' 张图）',
+        '· 打印件会把多张图按顺序排进同一张发票的版面',
+        appended.count >= CONTINUATION_MAX_IMAGES ? '· ⚠️ 已达单票 4 张图上限，再发的图将不再并入' : '',
+      ].filter(Boolean).join('\n');
+      await bot.sendTextToUser(openId, text).catch((err) => console.error('[发票采集] 续图回执发送失败:', err.message));
+      return { ok: true, action: 'appended_continuation', invoiceNo: appended.invoiceNo, imageCount: appended.count };
+    }
     const text = buildRejectText(result);
     // 打回回执失败要留痕（2026-11-03 审查 P3：纯静默 catch——队员不知道票被拒、日志无痕）
     await bot.sendTextToUser(openId, text).catch((err) => console.error('[发票采集] 打回回执发送失败:', err.message));

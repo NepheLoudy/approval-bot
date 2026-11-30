@@ -333,6 +333,11 @@ async function main() {
   assert.equal(sentTexts.length, 0, '静默忽略不打回不发回执');
 
   // ---------- 链路：发票特征但要素不全 → 打回 ----------
+  // v111 多图拼票：ou_member1 刚有成功采集（10 分钟窗内）→ 要素不全图会并入续图；
+  // 本段要测「打回」路径，先把该队员采集记录的采集时间改旧（出窗）
+  for (const row of collectRows) {
+    if (row.fields['提交人'] === 'ou_member1') row.fields['采集时间'] = Date.now() - 11 * 60 * 1000;
+  }
   sentTexts.length = 0;
   ocrSegments = ['增值税发票 发票号码：24319999000000000001', '价税合计（小写）¥55.00']; // 缺开票日期
   const r4 = await svc.collectFromMessage({
@@ -342,6 +347,38 @@ async function main() {
   assert.deepEqual(r4.missing, ['issueDate']);
   assert.ok(sentTexts.some(s => s.text.includes('打回') && s.text.includes('开票日期')), '打回回执带缺失要素与重发指引');
 
+  // ---------- 链路：多图拼票（v111，2026-11-30 曼波「多图组成的发票能完整搬运吗」） ----------
+  // 场景：队员刚成功交了一张（10 分钟窗内），随后发的要素不全图=长发票的续段 → 并入续图不打回
+  // 先成功交一张新鲜票（制造 10 分钟窗内的「上一张成功采集」）
+  sentTexts.length = 0;
+  ocrSegments = ['增值税发票 发票号码：24319999000000000888', '开票日期：2026年11月20日', '价税合计（小写）¥5.55'];
+  await svc.collectFromMessage({
+    openId: 'ou_member1', messageId: 'om_c0', fileKey: 'img_v2_c0', msgType: 'image', source: 'private',
+  });
+  sentTexts.length = 0;
+  sentTexts.length = 0;
+  ocrSegments = ['增值税发票 发票号码：24319999000000000999', '价税合计（小写）¥7.77']; // 缺开票日期（续段特征）
+  const rc1 = await svc.collectFromMessage({
+    openId: 'ou_member1', messageId: 'om_c1', fileKey: 'img_v2_c1', msgType: 'image', source: 'private',
+  });
+  assert.equal(rc1.action, 'appended_continuation', '要素不全图在窗口内 → 续图并入（不打回）');
+  assert.ok(rc1.invoiceNo, '续图回执带并入对象发票号');
+  const contRow = collectRows.find(r => String(r.fields['发票号码']) === rc1.invoiceNo);
+  assert.equal(contRow.fields['发票图片'].length, 2, '续图 append 进发票图片附件（首图+续图=2）');
+  assert.ok(sentTexts.some(s => s.text.includes('续图')), '回执告知已并入续图');
+  const rc2 = await svc.collectFromMessage({
+    openId: 'ou_member1', messageId: 'om_c2', fileKey: 'img_v2_c2', msgType: 'image', source: 'private',
+  });
+  assert.equal(rc2.action, 'appended_continuation');
+  assert.equal(contRow.fields['发票图片'].length, 3, '第二张续图继续 append（3 张图）');
+  sentTexts.length = 0;
+  const rContOther = await svc.collectFromMessage({
+    openId: 'ou_member2', messageId: 'om_5', fileKey: 'img_v2_5', msgType: 'image', source: 'private',
+  });
+  assert.equal(rContOther.action, 'rejected', '拼票窗不跨队员（member2 无近期采集保持打回）');
+
+  // v111 拼票窗：member1 有新鲜采集会把 PDF 失败票并入续图——本段测打回，先出窗
+  for (const row of collectRows) { if (row.fields['提交人'] === 'ou_member1') row.fields['采集时间'] = Date.now() - 11 * 60 * 1000; }
   // ---------- 链路：PDF 文件失败也必须打回（不静默丢票，复查 P1-2） ----------
   sentTexts.length = 0;
   client.downloadMessageResource = async () => Buffer.from('%PDF-broken');
