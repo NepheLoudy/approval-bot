@@ -414,7 +414,20 @@ async function doBackfillCollect(options = {}) {
           // 完全不同 + 命中记录归属同一申请** = 多票分批交的合法形态，放行不转人工（发票号
           // 精确闸已在前兜住真重复）。
           const sameApply = dupSimilar.some(r => String(r.fields['关联申请编号'] || '') === String(applyNo));
-          if (!sameApply) return { kind: 'dup_similar' };
+          if (!sameApply) {
+            // v114 二版：跨申请但**同提交人**也放行（赵乙璠 202611300002 实案二连：同队员
+            // 同日在两单买同价 ¥15 小票，短票文本层抽不到税号 → 三元组退化为「日期+金额」
+            // 二元组跨申请误杀）。发票号完全不同 = 新票（错位重交的票号会近似，精确闸+本闸
+            // 双闸口径下发票号全异即视为独立票）；真重复由发票号精确闸兜住。
+            const hitApplyNo = applyNo; // hf 即 hit.fields（候选审批行），applyNo 同源
+            const curSubmitter = String((Array.isArray(hf['发起人']) && hf['发起人'][0]?.id) || '');
+            const sameSubmitter = dupSimilar.some(r => String(r.fields['提交人'] || '') === curSubmitter && curSubmitter);
+            if (sameSubmitter) {
+              console.warn(`[backfill] 三元组近似命中但同提交人跨申请（尾号 ${String(fields.invoiceNo).slice(-6)} vs ${String(dupSimilar[0].fields['发票号码'] || '?').slice(-6)}，申请 ${applyNo} vs ${hitApplyNo}）——同队员多单小票放行`);
+            } else {
+              return { kind: 'dup_similar' };
+            }
+          }
           console.warn(`[backfill] 三元组近似命中但同申请多票（尾号 ${String(fields.invoiceNo).slice(-6)} vs ${String(dupSimilar[0].fields['发票号码'] || '?').slice(-6)}）——放行落库`);
         }
         const magic = buffer.slice(0, 4);
