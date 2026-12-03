@@ -407,7 +407,16 @@ async function doBackfillCollect(options = {}) {
         const dupExact = await collectStore.findByInvoiceNo(fields.invoiceNo);
         if (dupExact.length) return { kind: 'dup_exact' };
         const dupSimilar = await collectStore.findBySimilarity({ issueDate: fields.issueDate, totalAmount: fields.totalAmount, sellerTaxNo: fields.sellerTaxNo });
-        if (dupSimilar.length) return { kind: 'dup_similar' };
+        if (dupSimilar.length) {
+          // 多票同申请豁免（v113 二版，赵乙璠 202611300002 实案：同审批挂丝杆+同步带两张票，
+          // 同日同供应商同价——三元组近似闸把第二张误判「发票号错位重复」转人工，财务看到
+          // 「第二个没在系统里录入」）。近似闸本意=防「同一张票 OCR 错一位重交」；**发票号
+          // 完全不同 + 命中记录归属同一申请** = 多票分批交的合法形态，放行不转人工（发票号
+          // 精确闸已在前兜住真重复）。
+          const sameApply = dupSimilar.some(r => String(r.fields['关联申请编号'] || '') === String(applyNo));
+          if (!sameApply) return { kind: 'dup_similar' };
+          console.warn(`[backfill] 三元组近似命中但同申请多票（尾号 ${String(fields.invoiceNo).slice(-6)} vs ${String(dupSimilar[0].fields['发票号码'] || '?').slice(-6)}）——放行落库`);
+        }
         const magic = buffer.slice(0, 4);
         const ext = magic.toString('latin1') === '%PDF' ? 'pdf' : (magic[0] === 0x89 && magic[1] === 0x50 ? 'png' : 'jpg');
         const fileToken = await client.uploadMediaToBitable(buffer, `invoice_${fields.invoiceNo}.${ext}`).catch((err) => {
