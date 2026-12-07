@@ -174,10 +174,33 @@ async function backfillCollect(options = {}) {
     throw err;
   }
   backfillRunning = true;
+  // 跨进程互斥（v115，2026-12-08 曼波报「每张发票出现两次」实案）：withRecordLock/backfillRunning
+  // 都是进程内——两次补采进程并发（后台超时假死未退+前台重跑）时双查重闸互不可见 → 同票双落
+  // （22 组采集重复实案，时间差 0~1s）。lockfile wx 原子创建，残锁 30 分钟超龄自动接管。
+  const fsLock = require('fs');
+  const pathLock = require('path');
+  const lockFile = pathLock.join(__dirname, '..', 'data', 'backfill.lock');
+  const LOCK_STALE_MS = 30 * 60 * 1000;
+  fsLock.mkdirSync(pathLock.dirname(lockFile), { recursive: true });
+  let gotLock = false;
+  for (let waited = 0; waited < 120 * 1000; waited += 3000) {
+    let stale = false;
+    try { stale = Date.now() - fsLock.statSync(lockFile).mtimeMs > LOCK_STALE_MS; } catch { /* 不存在 */ }
+    try { fsLock.writeFileSync(lockFile, String(Date.now()), { flag: 'wx' }); gotLock = true; break; }
+    catch (err) {
+      if (err.code === 'EEXIST' && stale) { try { fsLock.unlinkSync(lockFile); } catch { /* 被抢 */ } continue; }
+      console.warn('[回溯] 跨进程锁被占用，等待中…(' + Math.round(waited / 1000) + 's)');
+      await new Promise(r => setTimeout(r, 3000));
+    }
+  }
+  if (!gotLock) { backfillRunning = false; throw new Error('跨进程锁等待超时（120s）——另一补采进程仍在跑'); }
+  const lockToucher = setInterval(() => { try { fsLock.utimesSync(lockFile, new Date(), new Date()); } catch { /* 无妨 */ } }, 60000);
   try {
     return await doBackfillCollect(options);
   } finally {
     backfillRunning = false;
+    try { fsLock.unlinkSync(lockFile); } catch { /* 已被接管 */ }
+    clearInterval(lockToucher);
   }
 }
 
