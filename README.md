@@ -93,6 +93,8 @@
 ├─ 每天 10:35（FORM_ALERT_SCHEDULE）
 │    🧾 制单金额线（2026-09-29 曼波定，财务听机器人发布报销单）：
 │    发起人维度「已开发票且未制单」金额合计满 FORM_ALERT_AMOUNT（默认 500）
+│    或张数满 FORM_ALERT_COUNT_TRIGGER（默认 10，0=禁用；票池张数+补充口径条数，
+│    与金额线 OR 共享冷却，v107 张数线）
 │    → 自动锁定批次（2026-10-27 改人名分组：批次号 自动-<人名>-<MMDD>，单人 24h 冷却；
 │    例外·宣运物资组别 2026-11-03：不按人计线，全组共用独立线
 │    FORM_ALERT_XUANYUN_AMOUNT（线值待定）满线锁 自动-宣运物资-<MMDD>），
@@ -300,6 +302,7 @@ approval-bot/
 ├── scripts/stub-test-xuanyun-purchase-type.js # 宣运物资采购类型列桩测试（实物图嵌入/缺图标注/非宣运行兼容）
 ├── scripts/stub-test-card-flow.js       # 公用卡收支明细同步桩测试（基线/收编/递推链/失败重试/翻页回归）
 ├── scripts/stub-test-form-alert-supplement-only.js # 纯补充口径满线桩测试（补采触发/收票锁定/无票显式跳过）
+├── scripts/stub-test-quota.js     # 额度指令桩测试（v104 批新增）
 ├── scripts/drill-ocr-compat.js    # OCR 兼容性演练（离线 12 用例合成；产物落 .drill/ 不进 git）
 ├── scripts/drill-online.js        # OCR 在线端点探测演练（产物落 .drill/ 不进 git）
 ├── 财务协作指南.md                 # 面向财务的人机协作流程（交票/三件套/例外处理/FAQ）
